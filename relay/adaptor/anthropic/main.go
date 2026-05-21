@@ -4,10 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"github.com/songquanpeng/one-api/common/render"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/songquanpeng/one-api/common/render"
 
 	"github.com/gin-gonic/gin"
 	"github.com/songquanpeng/one-api/common"
@@ -149,6 +150,7 @@ func ConvertRequest(textRequest model.GeneralOpenAIRequest) *Request {
 func StreamResponseClaude2OpenAI(claudeResponse *StreamResponse) (*openai.ChatCompletionsStreamResponse, *Response) {
 	var response *Response
 	var responseText string
+	var reasoningContent string
 	var stopReason string
 	tools := make([]model.Tool, 0)
 
@@ -157,7 +159,11 @@ func StreamResponseClaude2OpenAI(claudeResponse *StreamResponse) (*openai.ChatCo
 		return nil, claudeResponse.Message
 	case "content_block_start":
 		if claudeResponse.ContentBlock != nil {
-			responseText = claudeResponse.ContentBlock.Text
+			if claudeResponse.ContentBlock.Type == "thinking" {
+				reasoningContent = claudeResponse.ContentBlock.Thinking
+			} else if claudeResponse.ContentBlock.Type == "text" {
+				responseText = claudeResponse.ContentBlock.Text
+			}
 			if claudeResponse.ContentBlock.Type == "tool_use" {
 				tools = append(tools, model.Tool{
 					Id:   claudeResponse.ContentBlock.Id,
@@ -171,7 +177,11 @@ func StreamResponseClaude2OpenAI(claudeResponse *StreamResponse) (*openai.ChatCo
 		}
 	case "content_block_delta":
 		if claudeResponse.Delta != nil {
-			responseText = claudeResponse.Delta.Text
+			if claudeResponse.Delta.Type == "thinking_delta" {
+				reasoningContent = claudeResponse.Delta.Thinking
+			} else if claudeResponse.Delta.Type == "text_delta" {
+				responseText = claudeResponse.Delta.Text
+			}
 			if claudeResponse.Delta.Type == "input_json_delta" {
 				tools = append(tools, model.Tool{
 					Function: model.Function{
@@ -192,6 +202,9 @@ func StreamResponseClaude2OpenAI(claudeResponse *StreamResponse) (*openai.ChatCo
 	}
 	var choice openai.ChatCompletionsStreamResponseChoice
 	choice.Delta.Content = responseText
+	if reasoningContent != "" {
+		choice.Delta.ReasoningContent = reasoningContent
+	}
 	if len(tools) > 0 {
 		choice.Delta.Content = nil // compatible with other OpenAI derivative applications, like LobeOpenAICompatibleFactory ...
 		choice.Delta.ToolCalls = tools
@@ -209,8 +222,14 @@ func StreamResponseClaude2OpenAI(claudeResponse *StreamResponse) (*openai.ChatCo
 
 func ResponseClaude2OpenAI(claudeResponse *Response) *openai.TextResponse {
 	var responseText string
-	if len(claudeResponse.Content) > 0 {
-		responseText = claudeResponse.Content[0].Text
+	var reasoningContent string
+	for _, v := range claudeResponse.Content {
+		if v.Type == "text" {
+			responseText = v.Text
+		}
+		if v.Type == "thinking" {
+			reasoningContent = v.Thinking
+		}
 	}
 	tools := make([]model.Tool, 0)
 	for _, v := range claudeResponse.Content {
@@ -229,10 +248,11 @@ func ResponseClaude2OpenAI(claudeResponse *Response) *openai.TextResponse {
 	choice := openai.TextResponseChoice{
 		Index: 0,
 		Message: model.Message{
-			Role:      "assistant",
-			Content:   responseText,
-			Name:      nil,
-			ToolCalls: tools,
+			Role:             "assistant",
+			Content:          responseText,
+			ReasoningContent: reasoningContent,
+			Name:             nil,
+			ToolCalls:        tools,
 		},
 		FinishReason: stopReasonClaude2OpenAI(claudeResponse.StopReason),
 	}
